@@ -370,6 +370,25 @@
           "order": "ASCENDING"
         },
         {
+          "fieldPath": "openTime",
+          "order": "DESCENDING"
+        },
+        {
+          "fieldPath": "__name__",
+          "order": "DESCENDING"
+        }
+      ],
+      "density": "SPARSE_ALL"
+    },
+    {
+      "collectionGroup": "shiftHistory",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {
+          "fieldPath": "shopId",
+          "order": "ASCENDING"
+        },
+        {
           "fieldPath": "closeTime",
           "order": "DESCENDING"
         },
