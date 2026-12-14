@@ -29,6 +29,7 @@ function query(coll, st) {
       QUERIES.push({ coll, ...st });
       const cmp = (a, op, b) => {
         const x = ms(a), y = ms(b);
+        if (op === "in") return Array.isArray(b) && b.includes(x); // 2026-12-14 รายงานกะค้น lastShiftDate in
         return op === "==" ? x === y : op === ">" ? x > y : op === ">=" ? x >= y : op === "<" ? x < y : op === "<=" ? x <= y : false;
       };
       const at = (d, f) => f.split(".").reduce((o, k) => (o && typeof o === "object" ? o[k] : undefined), d); // member.id (DEV-0002)
@@ -261,6 +262,47 @@ test("DEV-0002 shiftHistory dayBy open: ค้นด้วย openTime · ไม
   reset({ shop: { shopA: shop }, shiftHistory: { h1: shCur } });
   await call(shiftHistory, { shopId: "shopA", fromDay: "20261110", toDay: "20261110" });
   assert.deepEqual(QUERIES[0].where.map(([f]) => f), ["shopId", "closeTime", "closeTime"]);
+});
+
+// 2026-12-14 ลูกค้าแจ้งเว็บ 4.2 กะว่าง: แอปเก่าเขียน openTime เป็น map {_seconds} ⇒ ค้นช่วง openTime ไม่เจอ (99% ของกะใน 30 วัน)
+//   ทางแก้: ค้นเพิ่มด้วย lastShiftDate (วันปฏิทินไทยที่เปิดกะ · ช่องที่แอปใช้) ย้อนเผื่อ 1 วัน แล้วให้ logic กรองวันธุรกิจจาก openTime
+const mapTs = (iso) => ({ _seconds: Math.floor(Date.parse(iso) / 1000), _nanoseconds: 0 });
+test("2026-12-14 shiftHistory dayBy open: กะที่ openTime เป็น map ต้องขึ้น (ค้น lastShiftDate เพิ่ม) · ข้ามเที่ยงคืนก่อนตัดรอบ · วันที่ค้าง 1 วัน · ไม่ซ้ำ · ร้านอื่นไม่โผล่", async () => {
+  const S = {
+    m1: { ...shCur, openTime: mapTs("2026-11-10T01:00:00.000Z"), lastShiftDate: "20261110" }, // 08:00 ไทย วันธุรกิจ 10
+    m2: { ...shCur, openTime: mapTs("2026-11-10T18:30:00.000Z"), lastShiftDate: "20261111" }, // 01:30 ไทยวันที่ 11 ก่อนตัดรอบ 03:00 = วันธุรกิจ 10
+    m3: { ...shCur, openTime: mapTs("2026-11-11T02:00:00.000Z"), lastShiftDate: "20261110" }, // 09:00 ไทยวันที่ 11 · วันที่ค้างจากวันก่อน = วันธุรกิจ 11
+    t1: { ...shCur }, // Timestamp · เจอทั้ง 2 ทาง ต้องนับครั้งเดียว
+    o1: { ...shCur, shopId: "shopB", openTime: mapTs("2026-11-10T01:00:00.000Z"), lastShiftDate: "20261110" },
+  };
+  reset({ shop: { shopA: shop }, shiftHistory: S });
+  const a = await call(shiftHistory, { shopId: "shopA", fromDay: "20261110", toDay: "20261110", dayBy: "open" });
+  assert.equal(a.code, 200);
+  assert.deepEqual(a.body.rows.map((r) => r.id).sort(), ["m1", "m2", "t1"]);
+  assert.equal(a.body.totals.shiftQty, 3);
+  reset({ shop: { shopA: shop }, shiftHistory: S });
+  const b = await call(shiftHistory, { shopId: "shopA", fromDay: "20261111", toDay: "20261111", dayBy: "open" });
+  assert.deepEqual(b.body.rows.map((r) => r.id), ["m3"]);
+  // คำค้น lastShiftDate: shopId == · in ไม่เกิน 30 ค่า · ช่วง 31 วันแบ่งหลายชุดครบทุกวัน
+  reset({ shop: { shopA: shop }, shiftHistory: S });
+  await call(shiftHistory, { shopId: "shopA", fromDay: "20261101", toDay: "20261201", dayBy: "open" });
+  const byDate = QUERIES.filter((q) => q.where.some(([f]) => f === "lastShiftDate"));
+  assert.ok(byDate.length >= 2);
+  const dates = [];
+  for (const q of byDate) {
+    assert.deepEqual(q.where[0], ["shopId", "==", "shopA"]);
+    const [, op, v] = q.where.find(([f]) => f === "lastShiftDate");
+    assert.equal(op, "in");
+    assert.ok(v.length >= 1 && v.length <= 30);
+    dates.push(...v);
+  }
+  assert.equal(dates[0], "20261031");
+  assert.equal(dates[dates.length - 1], "20261202");
+  assert.equal(new Set(dates).size, dates.length);
+  // dayBy close ไม่ค้น lastShiftDate (คงเดิม)
+  reset({ shop: { shopA: shop }, shiftHistory: S });
+  await call(shiftHistory, { shopId: "shopA", fromDay: "20261110", toDay: "20261110" });
+  assert.equal(QUERIES.filter((q) => q.coll === "shiftHistory").length, 1);
 });
 
 test("DEV-0002 memberBills: ค้น member.id + orderBy dateTime desc + limit · ร้านอื่นทิ้ง · ใบยกเลิกทิ้ง · cursor เดินครบไม่ซ้ำ", async () => {
